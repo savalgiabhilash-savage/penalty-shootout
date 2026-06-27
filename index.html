@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <title>Penalty Shootout</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0d1b2a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: 'Arial Black', Impact, Arial, sans-serif;
+      user-select: none;
+    }
+    #gameContainer {
+      position: relative;
+      width: 800px;
+      max-width: 100vw;
+    }
+    #gameCanvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      cursor: crosshair;
+      border-radius: 10px;
+      box-shadow: 0 0 60px rgba(0, 200, 100, 0.25), 0 0 20px rgba(0,0,0,0.8);
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, 0.78);
+      border-radius: 10px;
+      gap: 18px;
+      padding: 20px;
+    }
+    #overlay.hidden { display: none; }
+    #overlay h1 {
+      font-size: clamp(1.6rem, 5vw, 2.8rem);
+      color: #fff;
+      text-shadow: 0 0 20px rgba(0,200,80,0.8);
+      letter-spacing: 3px;
+      text-transform: uppercase;
+      text-align: center;
+    }
+    #overlay .subtitle {
+      color: #aed6f1;
+      font-size: clamp(0.75rem, 2.5vw, 1rem);
+      text-align: center;
+      line-height: 1.6;
+      font-weight: normal;
+      font-family: Arial, sans-serif;
+      max-width: 520px;
+    }
+    #overlay .final-score {
+      font-size: clamp(1.4rem, 4vw, 2.2rem);
+      color: #ffd600;
+      letter-spacing: 4px;
+    }
+    #overlay .result-msg {
+      font-size: clamp(1rem, 3vw, 1.5rem);
+      color: #fff;
+      text-align: center;
+    }
+    #actionBtn {
+      padding: 14px 52px;
+      font-size: clamp(1rem, 3vw, 1.4rem);
+      font-family: 'Arial Black', Impact, Arial, sans-serif;
+      background: linear-gradient(135deg, #00c853, #00e676);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      text-transform: uppercase;
+      letter-spacing: 3px;
+      box-shadow: 0 4px 20px rgba(0,200,80,0.5);
+      transition: transform 0.1s, box-shadow 0.1s;
+    }
+    #actionBtn:hover {
+      transform: scale(1.06);
+      box-shadow: 0 6px 28px rgba(0,230,100,0.7);
+    }
+    #actionBtn:active { transform: scale(0.97); }
+    #instructions {
+      color: #7fb3d3;
+      font-size: clamp(0.65rem, 2vw, 0.85rem);
+      text-align: center;
+      font-family: Arial, sans-serif;
+      line-height: 1.7;
+    }
+  </style>
+</head>
+<body>
+<div id="gameContainer">
+  <canvas id="gameCanvas" width="800" height="500"></canvas>
+  <div id="overlay">
+    <h1>⚽ Penalty Shootout</h1>
+    <p class="subtitle">Face off against the CPU goalkeeper in a classic 5-kick penalty shootout. Score more than the CPU to win!</p>
+    <div id="instructions">
+      <strong style="color:#fff">YOUR KICK:</strong> Move mouse over goal to aim → Hold to charge power → Release to shoot<br>
+      <strong style="color:#fff">CPU KICK:</strong> Press ← → or click a zone to dive before time runs out
+    </div>
+    <button id="actionBtn">KICK OFF</button>
+  </div>
+</div>
+
+<script>
+(function() {
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const overlay = document.getElementById('overlay');
+  const actionBtn = document.getElementById('actionBtn');
+
+  const W = 800, H = 500;
+
+  // Goal geometry
+  const GL = 200, GR = 600, GT = 130, GB = 262;
+  const GW = GR - GL, GH = GB - GT;
+  const POST = 8;
+  const SPOT = { x: 400, y: 430 };
+  const KEEPER_Y = GB - 28;
+
+  // Zone grid: 3 cols x 3 rows
+  const COLS = 3, ROWS = 3;
+  const ZW = GW / COLS, ZH = GH / ROWS;
+
+  // Game state
+  const S = {
+    MENU: 'MENU',
+    PLAYER_AIM: 'PLAYER_AIM',
+    PLAYER_POWER: 'PLAYER_POWER',
+    PLAYER_SHOOT: 'PLAYER_SHOOT',
+    OUTCOME: 'OUTCOME',
+    CPU_APPROACH: 'CPU_APPROACH',
+    CPU_DIVE_SELECT: 'CPU_DIVE_SELECT',
+    CPU_SHOOT: 'CPU_SHOOT',
+    OUTCOME_CPU: 'OUTCOME_CPU',
+    ROUND_END: 'ROUND_END',
+    FINAL: 'FINAL',
+  };
+
+  let g; // game object
+  let lastTime = 0;
+
+  function initGame() {
+    g = {
+      state: S.PLAYER_AIM,
+      round: 1,
+      maxRounds: 5,
+      suddenDeath: false,
+      playerScore: 0,
+      cpuScore: 0,
+      kicks: [],          // [{shooter:'p'|'c', goal:bool}]
+      aimX: 400,
+      aimY: GT + GH / 2,
+      power: 0,
+      powerDir: 1,
+      powerFilling: false,
+      ballPos: { ...SPOT },
+      ballAnim: null,
+      keeperX: 400,
+      keeperDiveTarget: 400,
+      keeperDiving: false,
+      keeperDiveDir: 'center',
+      playerDiveDir: null,
+      cpuTargetCol: 1,
+      cpuTargetRow: 1,
+      cpuDiveDir: 'center',
+      diveTimeLeft: 0,
+      diveTimerStart: 0,
+      outcomeBanner: null,  // {text, color, start}
+      netRipple: 0,
+      netRippleActive: false,
+      stateTimer: 0,
+      instructionText: 'Move mouse over the goal to aim',
+    };
+    overlay.classList.add('hidden');
+    canvas.style.cursor = 'crosshair';
+  }
+
+  // ─── MATH ────────────────────────────────────────────
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+  function easeInOutQuad(t) { return t < 0.5 ? 2*t*t : 1 - Math.pow(-2*t+2,2)/2; }
+
+  function weightedRandom(weights) {
+    const total = weights.reduce((s, w) => s + w, 0);
+    let r = Math.random() * total;
+    for (let i = 0; i < weights.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return i;
+    }
+    return weights.length - 1;
+  }
+
+  // ─── ZONE HELPERS ─────────────────────────────────────
+  function aimToZone(x, y) {
+    const col = clamp(Math.floor((x - GL) / ZW), 0, COLS - 1);
+    const row = clamp(Math.floor((y - GT) / ZH), 0, ROWS - 1);
+    return { col, row };
+  }
+
+  function zoneCenterX(col) { return GL + col * ZW + ZW / 2; }
+  function zoneCenterY(row) { return GT + row * ZH + ZH / 2; }
+
+  // ─── CPU AI ───────────────────────────────────────────
+  function cpuPickDiveDir(playerAimCol) {
+    // slight lean toward player's column
+    const weights = [0.33, 0.33, 0.33];
+    weights[playerAimCol] += 0.28;
+    const norm = weights.reduce((s, w) => s + w, 0);
+    const normalized = weights.map(w => w / norm);
+    const idx = weightedRandom(normalized);
+    return ['left', 'center', 'right'][idx];
+  }
+
+  function cpuPickTargetZone() {
+    // bias toward center-bottom zones
+    const colWeights = [0.28, 0.44, 0.28];
+    const rowWeights = [0.25, 0.35, 0.40];
+    return {
+      col: weightedRandom(colWeights),
+      row: weightedRandom(rowWeights),
+    };
+  }
+
+  function diveDirToCol(dir) {
+    return { left: 0, center: 1, right: 2 }[dir];
+  }
+
+  function checkGoal(ballCol, keeperDiveDir) {
+    return ballCol !== diveDirToCol(keeperDiveDir);
+  }
+
+  // ─── WIN CONDITION ───────────────────────────────────
+  function checkWinCondition() {
+    const remaining = g.maxRounds - g.round;
+    if (!g.suddenDeath) {
+      // early win: can the loser catch up even if they score all remaining?
+      if (g.playerScore > g.cpuScore + remaining) return 'player';
+      if (g.cpuScore > g.playerScore + remaining) return 'cpu';
+      if (g.round >= g.maxRounds) {
+        if (g.playerScore > g.cpuScore) return 'player';
+        if (g.cpuScore > g.playerScore) return 'cpu';
+        return 'draw'; // trigger sudden death
+      }
+    } else {
+      // sudden death: after each full round, check
+      if (g.playerScore > g.cpuScore) return 'player';
+      if (g.cpuScore > g.playerScore) return 'cpu';
+    }
+    return null;
+  }
+
+  // ─── ANIMATION ────────────────────────────────────────
+  function startBallAnim(from, to, duration, onComplete) {
+    g.ballAnim = { start: { ...from }, end: { ...to }, duration, t: 0, onComplete };
+  }
+
+  function startKeeperDive(dir) {
+    g.keeperDiving = true;
+    g.keeperDiveDir = dir;
+    const targets = { left: GL + 30, center: 400, right: GR - 30 };
+    g.keeperDiveTarget = targets[dir];
+  }
+
+  // ─── OUTCOME ──────────────────────────────────────────
+  function showOutcome(isGoal, shooter, then) {
+    if (isGoal) {
+      if (shooter === 'p') g.playerScore++;
+      else g.cpuScore++;
+      g.netRippleActive = true;
+      g.netRipple = 0;
+    }
+    g.kicks.push({ shooter, goal: isGoal });
+    g.outcomeBanner = {
+      text: isGoal ? 'GOAL!' : 'SAVED!',
+      color: isGoal ? '#ffd600' : '#f44336',
+      start: performance.now(),
+    };
+    setTimeout(() => {
+      g.outcomeBanner = null;
+      g.netRippleActive = false;
+      then();
+    }, 1600);
+  }
+
+  function resetKick() {
+    g.ballPos = { ...SPOT };
+    g.ballAnim = null;
+    g.keeperX = 400;
+    g.keeperDiving = false;
+    g.keeperDiveDir = 'center';
+    g.keeperDiveTarget = 400;
+    g.playerDiveDir = null;
+    g.power = 0;
+    g.powerFilling = false;
+    g.aimX = 400;
+    g.aimY = GT + GH / 2;
+  }
+
+  function advanceRound() {
+    const result = checkWinCondition();
+    if (result === 'draw') {
+      g.suddenDeath = true;
+      g.maxRounds = g.round + 1; // allow 1 more round, then check again
+    }
+    if (result === 'player' || result === 'cpu') {
+      showFinal(result);
+      return;
+    }
+    g.round++;
+    if (g.suddenDeath) g.maxRounds = g.round + 1;
+    resetKick();
+    g.state = S.PLAYER_AIM;
+    g.instructionText = 'Move mouse over the goal to aim';
+  }
+
+  function showFinal(winner) {
+    g.state = S.FINAL;
+    overlay.classList.remove('hidden');
+    overlay.innerHTML = '';
+
+    const h1 = document.createElement('h1');
+    h1.textContent = winner === 'player' ? '🏆 YOU WIN!' : '😢 YOU LOSE!';
+    h1.style.color = winner === 'player' ? '#ffd600' : '#f44336';
+
+    const score = document.createElement('div');
+    score.className = 'final-score';
+    score.textContent = `${g.playerScore} – ${g.cpuScore}`;
+
+    const msg = document.createElement('div');
+    msg.className = 'result-msg';
+    msg.textContent = winner === 'player'
+      ? 'Brilliant! You beat the goalkeeper!'
+      : 'Better luck next time. The CPU wins!';
+
+    const btn = document.createElement('button');
+    btn.id = 'actionBtn';
+    btn.textContent = 'PLAY AGAIN';
+    btn.addEventListener('click', initGame);
+
+    overlay.appendChild(h1);
+    overlay.appendChild(score);
+    overlay.appendChild(msg);
+    overlay.appendChild(btn);
+    canvas.style.cursor = 'default';
+  }
+
+  // ─── INPUT HANDLERS ───────────────────────────────────
+  function canvasXY(e) {
+    const r = canvas.getBoundingClientRect();
+    const scaleX = W / r.width;
+    const scaleY = H / r.height;
+    const src = e.touches ? e.touches[0] : e;
+    return {
+      x: (src.clientX - r.left) * scaleX,
+      y: (src.clientY - r.top) * scaleY,
+    };
+  }
+
+  function onMouseMove(e) {
+    if (g.state !== S.PLAYER_AIM) return;
+    const { x, y } = canvasXY(e);
+    g.aimX = clamp(x, GL + 2, GR - 2);
+    g.aimY = clamp(y, GT + 2, GB - 2);
+  }
+
+  function onMouseDown(e) {
+    if (g.state === S.PLAYER_AIM) {
+      const { x, y } = canvasXY(e);
+      if (x >= GL && x <= GR && y >= GT && y <= GB) {
+        g.aimX = clamp(x, GL + 2, GR - 2);
+        g.aimY = clamp(y, GT + 2, GB - 2);
+        g.state = S.PLAYER_POWER;
+        g.powerFilling = true;
+        g.power = 0;
+        g.instructionText = 'Hold to charge power…';
+      }
+    } else if (g.state === S.CPU_DIVE_SELECT) {
+      const { x } = canvasXY(e);
+      if (x < GL + GW / 3) fireDive('left');
+      else if (x < GL + 2 * GW / 3) fireDive('center');
+      else fireDive('right');
+    }
+  }
+
+  function onMouseUp() {
+    if (g.state === S.PLAYER_POWER) {
+      fireShot();
+    }
+  }
+
+  function onKeyDown(e) {
+    if (g.state === S.CPU_DIVE_SELECT) {
+      if (e.key === 'ArrowLeft') fireDive('left');
+      else if (e.key === 'ArrowRight') fireDive('right');
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') fireDive('center');
+    }
+    if (g.state === S.PLAYER_AIM && (e.key === ' ' || e.key === 'Enter')) {
+      g.state = S.PLAYER_POWER;
+      g.powerFilling = true;
+      g.power = 0;
+    }
+    if (g.state === S.PLAYER_POWER && (e.key === ' ' || e.key === 'Enter')) {
+      fireShot();
+    }
+  }
+
+  // Touch
+  canvas.addEventListener('touchstart', e => { e.preventDefault(); onMouseDown(e); }, { passive: false });
+  canvas.addEventListener('touchmove', e => { e.preventDefault(); onMouseMove(e); }, { passive: false });
+  canvas.addEventListener('touchend', e => { e.preventDefault(); onMouseUp(); }, { passive: false });
+  canvas.addEventListener('mousemove', onMouseMove);
+  canvas.addEventListener('mousedown', onMouseDown);
+  canvas.addEventListener('mouseup', onMouseUp);
+  document.addEventListener('keydown', onKeyDown);
+
+  function fireShot() {
+    if (g.state !== S.PLAYER_POWER) return;
+    g.state = S.PLAYER_SHOOT;
+    g.powerFilling = false;
+    const zone = aimToZone(g.aimX, g.aimY);
+    g.cpuDiveDir = cpuPickDiveDir(zone.col);
+    const targetX = zoneCenterX(zone.col);
+    const targetY = zoneCenterY(zone.row);
+
+    // Keeper dives after a short delay (realistic reaction)
+    setTimeout(() => startKeeperDive(g.cpuDiveDir), 200);
+
+    startBallAnim(SPOT, { x: targetX, y: targetY }, 700, () => {
+      const isGoal = checkGoal(zone.col, g.cpuDiveDir);
+      g.state = S.OUTCOME;
+      showOutcome(isGoal, 'p', () => {
+        g.state = S.CPU_APPROACH;
+        g.instructionText = 'CPU is taking a kick…';
+        resetKick();
+        setTimeout(startCpuKick, 800);
+      });
+    });
+  }
+
+  function startCpuKick() {
+    const zone = cpuPickTargetZone();
+    g.cpuTargetCol = zone.col;
+    g.cpuTargetRow = zone.row;
+    g.state = S.CPU_DIVE_SELECT;
+    g.diveTimeLeft = 1500;
+    g.diveTimerStart = performance.now();
+    g.instructionText = '← → to DIVE! (or click a zone)';
+    canvas.style.cursor = 'pointer';
+
+    // Auto-fire after timeout
+    g.diveTimeout = setTimeout(() => {
+      if (g.state === S.CPU_DIVE_SELECT) fireDive('center');
+    }, 1500);
+  }
+
+  function fireDive(dir) {
+    if (g.state !== S.CPU_DIVE_SELECT) return;
+    clearTimeout(g.diveTimeout);
+    g.playerDiveDir = dir;
+    g.state = S.CPU_SHOOT;
+    canvas.style.cursor = 'crosshair';
+
+    const targetX = zoneCenterX(g.cpuTargetCol);
+    const targetY = zoneCenterY(g.cpuTargetRow);
+
+    setTimeout(() => {
+      startKeeperDive(dir);
+    }, 150);
+
+    startBallAnim(SPOT, { x: targetX, y: targetY }, 700, () => {
+      const isGoal = checkGoal(g.cpuTargetCol, dir);
+      g.state = S.OUTCOME_CPU;
+      showOutcome(isGoal, 'c', () => {
+        resetKick();
+        advanceRound();
+      });
+    });
+  }
+
+  // ─── UPDATE ───────────────────────────────────────────
+  function update(dt) {
+    // Power fill oscillates
+    if (g.powerFilling) {
+      g.power = clamp(g.power + g.powerDir * dt * 0.12, 0, 1);
+      if (g.power >= 1) g.powerDir = -1;
+      if (g.power <= 0) g.powerDir = 1;
+    }
+
+    // Ball animation
+    if (g.ballAnim) {
+      g.ballAnim.t = clamp(g.ballAnim.t + dt / g.ballAnim.duration, 0, 1);
+      const t = easeOutCubic(g.ballAnim.t);
+      const arc = -110 * Math.sin(Math.PI * g.ballAnim.t);
+      g.ballPos.x = lerp(g.ballAnim.start.x, g.ballAnim.end.x, t);
+      g.ballPos.y = lerp(g.ballAnim.start.y, g.ballAnim.end.y, t) + arc;
+      if (g.ballAnim.t >= 1) {
+        const cb = g.ballAnim.onComplete;
+        g.ballAnim = null;
+        if (cb) cb();
+      }
+    }
+
+    // Keeper dive animation
+    if (g.keeperDiving) {
+      g.keeperX = lerp(g.keeperX, g.keeperDiveTarget, clamp(dt * 0.012, 0, 1));
+    }
+
+    // Net ripple timer
+    if (g.netRippleActive) {
+      g.netRipple += dt * 0.008;
+    }
+
+    // Dive timer
+    if (g.state === S.CPU_DIVE_SELECT) {
+      g.diveTimeLeft = Math.max(0, 1500 - (performance.now() - g.diveTimerStart));
+    }
+  }
+
+  // ─── DRAWING ──────────────────────────────────────────
+  function drawBackground() {
+    // Sky
+    const sky = ctx.createLinearGradient(0, 0, 0, 160);
+    sky.addColorStop(0, '#1a6fa8');
+    sky.addColorStop(1, '#87ceeb');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, 160);
+
+    // Crowd
+    const crowdColors = ['#c0392b','#e74c3c','#f39c12','#27ae60','#2980b9','#8e44ad','#ffffff','#f1c40f'];
+    for (let row = 0; row < 3; row++) {
+      for (let i = 0; i < 55; i++) {
+        const cx = i * 15 - 3 + (row % 2) * 7;
+        const cy = 75 + row * 26;
+        ctx.fillStyle = crowdColors[(i * 3 + row * 7) % crowdColors.length];
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + 10, 7, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Head
+        ctx.fillStyle = '#f5cba7';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, 5, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Pitch
+    const pitch = ctx.createLinearGradient(0, 160, 0, H);
+    pitch.addColorStop(0, '#2e7d32');
+    pitch.addColorStop(1, '#1b5e20');
+    ctx.fillStyle = pitch;
+    ctx.fillRect(0, 155, W, H - 155);
+
+    // Alternating pitch stripes
+    for (let i = 0; i < 8; i++) {
+      if (i % 2 === 0) {
+        ctx.fillStyle = 'rgba(0,0,0,0.06)';
+        ctx.fillRect(i * 100, 155, 100, H - 155);
+      }
+    }
+
+    // Penalty area box
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(130, 300, 540, 165);
+
+    // Six-yard box
+    ctx.strokeRect(270, 370, 260, 90);
+
+    // Penalty spot
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.beginPath();
+    ctx.arc(SPOT.x, SPOT.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // D-arc
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(SPOT.x, SPOT.y, 80, Math.PI + 0.4, -0.4);
+    ctx.stroke();
+  }
+
+  function drawGoal() {
+    // Net background (depth)
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(GL + POST, GT + POST, GW - POST * 2, GH + 18);
+
+    // Net grid
+    ctx.strokeStyle = g.netRippleActive
+      ? 'rgba(255,255,200,0.4)'
+      : 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = 1;
+    const netCols = 20, netRows = 10;
+    const nw = (GW - POST * 2) / netCols;
+    const nh = (GH + 18) / netRows;
+    for (let c = 0; c <= netCols; c++) {
+      const nx = GL + POST + c * nw;
+      const ripple = g.netRippleActive ? Math.sin(g.netRipple * 3 + c * 0.5) * 4 : 0;
+      ctx.beginPath();
+      ctx.moveTo(nx, GT + POST + ripple);
+      ctx.lineTo(nx, GB + 18 + ripple);
+      ctx.stroke();
+    }
+    for (let r = 0; r <= netRows; r++) {
+      const ny = GT + POST + r * nh;
+      for (let c = 0; c < netCols; c++) {
+        const ripple = g.netRippleActive ? Math.sin(g.netRipple * 3 + c * 0.4 + r * 0.3) * 4 : 0;
+        const nx = GL + POST + c * nw;
+        ctx.beginPath();
+        ctx.moveTo(nx, ny + ripple);
+        ctx.lineTo(nx + nw, ny + ripple);
+        ctx.stroke();
+      }
+    }
+
+    // Posts and crossbar (white with depth shadow)
+    ctx.fillStyle = '#f0f0f0';
+    // Left post
+    ctx.fillRect(GL, GT, POST, GH + POST);
+    // Right post
+    ctx.fillRect(GR - POST, GT, POST, GH + POST);
+    // Crossbar
+    ctx.fillRect(GL, GT, GW, POST);
+
+    // Post shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.fillRect(GL + POST, GT + POST, 4, GH);
+    ctx.fillRect(GR - POST - 4, GT + POST, 4, GH);
+
+    // Goal line
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(GL, GB);
+    ctx.lineTo(GR, GB);
+    ctx.stroke();
+  }
+
+  function drawKeeper() {
+    const kx = g.keeperX;
+    const ky = KEEPER_Y;
+    const dive = g.keeperDiveDir;
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.ellipse(kx, ky + 28, 28, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Body rotation when diving
+    let angle = 0;
+    if (g.keeperDiving && dive !== 'center') {
+      angle = dive === 'left' ? -0.45 : 0.45;
+    }
+
+    ctx.save();
+    ctx.translate(kx, ky);
+    ctx.rotate(angle);
+
+    // Shirt (blue)
+    ctx.fillStyle = '#1565c0';
+    ctx.beginPath();
+    ctx.roundRect(-16, -30, 32, 40, 4);
+    ctx.fill();
+
+    // Shorts (black)
+    ctx.fillStyle = '#111';
+    ctx.fillRect(-14, 10, 28, 16);
+
+    // Gloves (yellow)
+    ctx.fillStyle = '#f9a825';
+    ctx.beginPath();
+    ctx.ellipse(-20, -10, 10, 8, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(20, -10, 10, 8, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Head
+    ctx.fillStyle = '#f5cba7';
+    ctx.beginPath();
+    ctx.ellipse(0, -42, 14, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hair
+    ctx.fillStyle = '#5d4037';
+    ctx.beginPath();
+    ctx.ellipse(0, -52, 14, 8, 0, Math.PI, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawBall() {
+    const { x, y } = g.ballPos;
+    const radius = 12;
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + radius, radius * 0.8, radius * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Ball
+    const grad = ctx.createRadialGradient(x - 3, y - 3, 1, x, y, radius);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.6, '#e0e0e0');
+    grad.addColorStop(1, '#bdbdbd');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pentagons (simplified — just black patches)
+    ctx.fillStyle = '#212121';
+    const patches = [
+      [0, -6], [5, 4], [-5, 4], [-7, -2], [7, -2],
+    ];
+    patches.forEach(([px, py]) => {
+      ctx.beginPath();
+      ctx.arc(x + px, y + py, 3, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  function drawAimReticle() {
+    if (g.state !== S.PLAYER_AIM && g.state !== S.PLAYER_POWER) return;
+    const zone = aimToZone(g.aimX, g.aimY);
+    const zx = GL + zone.col * ZW;
+    const zy = GT + zone.row * ZH;
+
+    // Zone highlight
+    ctx.fillStyle = 'rgba(255,230,0,0.18)';
+    ctx.strokeStyle = 'rgba(255,230,0,0.8)';
+    ctx.lineWidth = 2;
+    ctx.fillRect(zx + 2, zy + 2, ZW - 4, ZH - 4);
+    ctx.strokeRect(zx + 2, zy + 2, ZW - 4, ZH - 4);
+
+    // Crosshair
+    ctx.strokeStyle = 'rgba(255,230,0,0.95)';
+    ctx.lineWidth = 2;
+    const cx = g.aimX, cy = g.aimY;
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, cy); ctx.lineTo(cx + 12, cy);
+    ctx.moveTo(cx, cy - 12); ctx.lineTo(cx, cy + 12);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,230,0,0.4)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  function drawPowerMeter() {
+    if (g.state !== S.PLAYER_POWER) return;
+    const bx = 28, by = 340, bw = 20, bh = 120;
+
+    // Background
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.beginPath();
+    ctx.roundRect(bx - 4, by - 4, bw + 8, bh + 8, 6);
+    ctx.fill();
+
+    // Fill
+    const fillH = bh * g.power;
+    const powerColor = g.power < 0.5
+      ? `hsl(${120 - g.power * 120}, 90%, 45%)`
+      : `hsl(${60 - (g.power - 0.5) * 120}, 95%, 50%)`;
+    ctx.fillStyle = powerColor;
+    ctx.fillRect(bx, by + bh - fillH, bw, fillH);
+
+    // Border
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    // Label
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 11px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('PWR', bx + bw / 2, by - 10);
+  }
+
+  function drawDiveZones() {
+    if (g.state !== S.CPU_DIVE_SELECT) return;
+    const labels = ['← LEFT', 'CENTER', 'RIGHT →'];
+    const colors = ['rgba(41,182,246,0.22)', 'rgba(102,187,106,0.22)', 'rgba(239,83,80,0.22)'];
+    const borderColors = ['#29b6f6', '#66bb6a', '#ef5350'];
+    for (let i = 0; i < 3; i++) {
+      const zx = GL + i * ZW;
+      ctx.fillStyle = colors[i];
+      ctx.fillRect(zx + POST, GT + POST, ZW - POST, GH);
+      ctx.strokeStyle = borderColors[i];
+      ctx.lineWidth = 2;
+      ctx.strokeRect(zx + POST, GT + POST, ZW - POST, GH);
+      ctx.fillStyle = borderColors[i];
+      ctx.font = 'bold 14px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText(labels[i], zx + ZW / 2, GT + GH / 2 + 5);
+    }
+
+    // Timer bar
+    const pct = g.diveTimeLeft / 1500;
+    const barW = 300;
+    const barX = (W - barW) / 2;
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(barX, GT - 26, barW, 14);
+    const timerColor = pct > 0.5 ? '#00e676' : pct > 0.25 ? '#ffd600' : '#f44336';
+    ctx.fillStyle = timerColor;
+    ctx.fillRect(barX, GT - 26, barW * pct, 14);
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX, GT - 26, barW, 14);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 11px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('DIVE!', W / 2, GT - 32);
+  }
+
+  function drawScoreboard() {
+    const sbW = 300, sbH = 58, sbX = (W - sbW) / 2, sbY = 6;
+
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.beginPath();
+    ctx.roundRect(sbX, sbY, sbW, sbH, 8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Score
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 26px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${g.playerScore}  –  ${g.cpuScore}`, W / 2, sbY + 30);
+
+    // Labels
+    ctx.font = '10px Arial';
+    ctx.fillStyle = '#aaa';
+    ctx.textAlign = 'left';
+    ctx.fillText('YOU', sbX + 18, sbY + 20);
+    ctx.textAlign = 'right';
+    ctx.fillText('CPU', sbX + sbW - 18, sbY + 20);
+
+    // Round indicator
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#aed6f1';
+    ctx.font = 'bold 11px Arial';
+    const roundLabel = g.suddenDeath
+      ? `SUDDEN DEATH – Kick ${g.round}`
+      : `Kick ${Math.min(g.round, g.maxRounds)} / ${g.maxRounds}`;
+    ctx.fillText(roundLabel, W / 2, sbY + 52);
+
+    // Kick dots
+    const dotR = 5, dotSpacing = 14;
+    const playerKicks = g.kicks.filter(k => k.shooter === 'p');
+    const cpuKicks = g.kicks.filter(k => k.shooter === 'c');
+
+    // Player dots (left of score)
+    playerKicks.forEach((k, i) => {
+      const dx = sbX + 18 + i * dotSpacing;
+      const dy = sbY + 38;
+      ctx.beginPath();
+      ctx.arc(dx, dy, dotR, 0, Math.PI * 2);
+      ctx.fillStyle = k.goal ? '#00e676' : '#f44336';
+      ctx.fill();
+    });
+
+    // CPU dots (right of score)
+    cpuKicks.forEach((k, i) => {
+      const dx = sbX + sbW - 18 - i * dotSpacing;
+      const dy = sbY + 38;
+      ctx.beginPath();
+      ctx.arc(dx, dy, dotR, 0, Math.PI * 2);
+      ctx.fillStyle = k.goal ? '#f44336' : '#00e676';
+      ctx.fill();
+    });
+  }
+
+  function drawBanner() {
+    if (!g.outcomeBanner) return;
+    const { text, color } = g.outcomeBanner;
+    const bw = 260, bh = 70;
+    const bx = (W - bw) / 2, by = H / 2 - bh / 2;
+
+    ctx.fillStyle = 'rgba(0,0,0,0.72)';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 12);
+    ctx.fill();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = color;
+    ctx.font = 'bold 42px Arial Black, Impact, Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, W / 2, by + bh / 2);
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  function drawInstruction() {
+    if ([S.PLAYER_SHOOT, S.OUTCOME, S.CPU_APPROACH, S.CPU_SHOOT, S.OUTCOME_CPU, S.ROUND_END, S.FINAL].includes(g.state)) return;
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.font = '14px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText(g.instructionText, W / 2, H - 12);
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, W, H);
+    drawBackground();
+    drawGoal();
+    drawAimReticle();
+    drawDiveZones();
+    drawKeeper();
+    drawBall();
+    drawPowerMeter();
+    drawScoreboard();
+    drawBanner();
+    drawInstruction();
+  }
+
+  // ─── GAME LOOP ────────────────────────────────────────
+  function loop(ts) {
+    const dt = ts - lastTime;
+    lastTime = ts;
+    if (g && g.state !== S.MENU && g.state !== S.FINAL) {
+      update(dt);
+    }
+    if (g) render();
+    requestAnimationFrame(loop);
+  }
+
+  // ─── MENU ─────────────────────────────────────────────
+  actionBtn.addEventListener('click', initGame);
+
+  // Draw a static scene on the canvas behind the menu
+  g = {
+    state: S.MENU,
+    round: 1, maxRounds: 5, suddenDeath: false,
+    playerScore: 0, cpuScore: 0, kicks: [],
+    aimX: 400, aimY: GT + GH / 2,
+    power: 0, powerDir: 1, powerFilling: false,
+    ballPos: { ...SPOT }, ballAnim: null,
+    keeperX: 400, keeperDiveTarget: 400, keeperDiving: false,
+    keeperDiveDir: 'center',
+    playerDiveDir: null, cpuTargetCol: 1, cpuTargetRow: 1,
+    cpuDiveDir: 'center', diveTimeLeft: 0, diveTimerStart: 0,
+    outcomeBanner: null, netRipple: 0, netRippleActive: false,
+    stateTimer: 0, instructionText: '',
+  };
+
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
